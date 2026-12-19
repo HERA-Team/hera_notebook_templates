@@ -1,11 +1,14 @@
 """Regression tests for the Phase II source-model cell, without notebook I/O."""
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import toml
 from astropy import constants
 from hera_cal import flag_utils
 from hera_filters import dspec
@@ -23,6 +26,31 @@ class TestSourceModel(unittest.TestCase):
         self.ns = dict(np=np, constants=constants, flag_utils=flag_utils, dspec=dspec,
                        RM_NORMAL_RCOND=1e-15, SCINT_RIDGE_ALPHA=None)
         exec(code, self.ns)
+
+    def test_phase_ii_regularization_settings(self):
+        cells = json.loads(NOTEBOOK.read_text())["cells"]
+        settings = next("".join(c["source"]) for c in cells
+                        if "def settings_note(" in "".join(c["source"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "analysis.toml"
+            # The settings cell checks the notebook's input suffix against the workflow.
+            config.write_text(
+                '[DATA_PRODUCTS.SINGLE_BASELINE]\n'
+                'suffix = "test.uvh5"\n'
+                'consumed_by = ["PER_NIGHT_SOURCE_FILTERING_NOTEBOOK"]\n'
+                '[PER_NIGHT_SOURCE_FILTERING_OPTS]\n'
+                'rm_normal_rcond = 1e-3\n'
+                'scint_ridge_alpha = 1e-3\n'
+            )
+            for env, cutoff, ridge in [({}, 1e-15, None), ({"TOML_FILE": str(config)}, 1e-3, 1e-3)]:
+                with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                    ns = dict(os=os, toml=toml)
+                    exec(settings, ns)
+                    self.assertEqual(ns["RM_NORMAL_RCOND"], cutoff)
+                    self.assertEqual(ns["SCINT_RIDGE_ALPHA"], ridge)
+                    self.assertEqual(ns["SOURCE_BASIS_RCOND"], 1e-12)
+                    self.assertEqual(ns["EIGENVAL_CUTOFF"], 1e-12)
+                    self.assertEqual(ns["FG_DELAY_HALF_WIDTH"], 750.)
 
     def test_normal_cutoff_on_masked_design(self):
         fit = self.ns["_time_dependent_freq_fit"]
